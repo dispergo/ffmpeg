@@ -1,0 +1,122 @@
+name: FFmpeg image
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: Publish the verified image and corresponding source
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ffmpeg-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - architecture: amd64
+            runner: ubuntu-24.04
+          - architecture: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+
+      - name: Read the release pin
+        id: version
+        run: |
+          . build/ffmpeg/versions.env
+          [[ "$DISPERGO_FFMPEG_RELEASE" =~ ^[0-9]+\.[0-9]+(\.[0-9]+)?-r[1-9][0-9]*$ ]]
+          echo "release=$DISPERGO_FFMPEG_RELEASE" >> "$GITHUB_OUTPUT"
+
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+
+      - uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
+        with:
+          context: build/ffmpeg
+          load: true
+          platforms: linux/${{ matrix.architecture }}
+          target: release
+          tags: dispergo-ffmpeg:verify-${{ matrix.architecture }}
+          build-args: |
+            VERSION=${{ steps.version.outputs.release }}
+            REVISION=${{ github.sha }}
+          cache-from: type=gha,scope=ffmpeg-${{ matrix.architecture }}
+          cache-to: type=gha,mode=max,scope=ffmpeg-${{ matrix.architecture }}
+
+      - name: Verify the packaged FFmpeg binary
+        env:
+          FFMPEG_VERIFY_PLATFORM: linux/${{ matrix.architecture }}
+          IMAGE: dispergo-ffmpeg:verify-${{ matrix.architecture }}
+        run: scripts/verify-packaged-ffmpeg.sh "$IMAGE"
+
+      - name: Verify the corresponding source archive
+        if: matrix.architecture == 'amd64'
+        run: scripts/source-bundle.sh "$RUNNER_TEMP/source"
+
+      - name: Save the verified image
+        if: github.event_name == 'workflow_dispatch' && inputs.publish
+        env:
+          ARCHITECTURE: ${{ matrix.architecture }}
+        run: docker image save -o "$RUNNER_TEMP/$ARCHITECTURE.tar" "dispergo-ffmpeg:verify-$ARCHITECTURE"
+
+      - uses: actions/upload-artifact@v4
+        if: github.event_name == 'workflow_dispatch' && inputs.publish
+        with:
+          name: ffmpeg-${{ matrix.architecture }}
+          path: ${{ runner.temp }}/${{ matrix.architecture }}.tar
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    if: github.repository == 'dispergo/ffmpeg' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && inputs.publish
+    needs: verify
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      packages: write
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+
+      - name: Check that the existing package is public
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          visibility="$(gh api orgs/dispergo/packages/container/ffmpeg --jq .visibility)"
+          if [[ "$visibility" != public ]]; then
+            echo "Review the existing package versions and make the package public before releasing."
+            exit 1
+          fi
+
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: ffmpeg-*
+          path: ${{ runner.temp }}/images
+          merge-multiple: true
+
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+
+      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Publish the verified images and source
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: scripts/publish.sh "$RUNNER_TEMP/images" "$RUNNER_TEMP/source"
