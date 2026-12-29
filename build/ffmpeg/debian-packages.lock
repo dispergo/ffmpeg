@@ -1,0 +1,7 @@
+build-essential=12.12
+ca-certificates=20250419+deb13u1
+curl=8.14.1-2+deb13u7
+libc6-dev=2.41-12+deb13u6
+nasm=2.16.03-1
+pkgconf=1.8.1-4
+xz-utils=5.8.1-1+deb13u2
