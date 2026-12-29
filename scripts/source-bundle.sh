@@ -1,39 +1,31 @@
 #!/bin/sh
 set -eu
+export LC_ALL=C
 
 cd "$(dirname "$0")/.."
 . build/ffmpeg/versions.env
+. build/ffmpeg/sources.sh
 
 [ "$#" -eq 1 ] || { echo "usage: $0 OUTPUT_DIRECTORY" >&2; exit 2; }
 mkdir -p "$1"
 output=$(cd "$1" && pwd)
-name="dispergo-ffmpeg-$DISPERGO_FFMPEG_RELEASE-source"
+bundle="dispergo-ffmpeg-$DISPERGO_FFMPEG_RELEASE-source"
 temp=$(mktemp -d)
 trap 'rm -rf "$temp"' EXIT
-mkdir -p "$temp/$name/build/ffmpeg" "$temp/$name/upstream"
+mkdir -p "$temp/$bundle/build/ffmpeg" "$temp/$bundle/upstream"
 
-cp build/ffmpeg/Dockerfile build/ffmpeg/apk-packages.lock \
-  build/ffmpeg/versions.env "$temp/$name/build/ffmpeg/"
-cp README.md COPYING.GPLv2 "$temp/$name/"
-cd "$temp/$name/upstream"
+cp build/ffmpeg/Dockerfile build/ffmpeg/debian-packages.lock build/ffmpeg/*.sh \
+  build/ffmpeg/versions.env "$temp/$bundle/build/ffmpeg/"
+cp README.md COPYING.GPLv2 "$temp/$bundle/"
+cd "$temp/$bundle/upstream"
 
-ffmpeg_archive="ffmpeg-$FFMPEG_VERSION.tar.xz"
-x264_archive="x264-$X264_REVISION.tar.bz2"
-opus_archive="opus-$OPUS_VERSION.tar.gz"
-
-curl -fsSL --connect-timeout 10 --max-time 120 --retry 3 "https://ffmpeg.org/releases/$ffmpeg_archive" -o "$ffmpeg_archive"
-curl -fsSL --connect-timeout 10 --max-time 120 --retry 3 "https://code.videolan.org/videolan/x264/-/archive/$X264_REVISION/$x264_archive" -o "$x264_archive"
-curl -fsSL --connect-timeout 10 --max-time 120 --retry 3 "https://downloads.xiph.org/releases/opus/$opus_archive" -o "$opus_archive"
-
-{
-  printf '%s  %s\n' "$FFMPEG_SHA256" "$ffmpeg_archive"
-  printf '%s  %s\n' "$X264_SHA256" "$x264_archive"
-  printf '%s  %s\n' "$OPUS_SHA256" "$opus_archive"
-} > SHA256SUMS
+media_sources
+glibc_sources
+sha256sum ./* > SHA256SUMS
 sha256sum -c SHA256SUMS
 
 tar --sort=name --mtime="@$SOURCE_DATE_EPOCH" --owner=0 --group=0 --numeric-owner \
-  -cf "$temp/$name.tar" -C "$temp" "$name"
-gzip -n -c "$temp/$name.tar" > "$output/$name.tar.gz"
+  -cf "$temp/$bundle.tar" -C "$temp" "$bundle"
+gzip -n -c "$temp/$bundle.tar" > "$output/$bundle.tar.gz"
 cd "$output"
-sha256sum "$name.tar.gz" > "$name.tar.gz.sha256"
+sha256sum "$bundle.tar.gz" > "$bundle.tar.gz.sha256"

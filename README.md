@@ -1,31 +1,70 @@
 # Dispergo FFmpeg
 
-Minimal static Linux FFmpeg builds for Dispergo. This repository contains the
-build recipe, dependency pins, and release workflow. The OCI package is
-`ghcr.io/dispergo/ffmpeg`. Each release pairs a versioned image with a
-corresponding source archive. The archive includes the exact FFmpeg, x264 and
-Opus sources, their checksums, and the recipe and package lock used to build
-them. The FFmpeg binary is GPL-2.0-or-later. The upstream archives and the
-image carry the applicable licenses.
+This repository builds one Linux image per architecture for CPU use and
+optional NVIDIA acceleration. The 9.1-r2 package includes FFmpeg 9.1,
+libx264, AAC and Opus. It accepts raw HEVC for thumbnails and supports
+H.264 NVENC and H.264/HEVC NVDEC. A CPU host
+needs no driver. GPU use needs compatible hardware and a host NVIDIA driver
+exposed to the container with the compute and video capabilities. The image
+does not include a driver. The Server's `gpu` profile selects H.264 NVENC.
+Hardware decoding needs an explicit request from the caller.
 
-## Verify locally
+The image runs `/ffmpeg`. The codecs are statically linked. The executable
+uses a private glibc runtime so that it can load the host driver. The image
+includes notices under `/licenses` and details in `/build-info.txt` and
+`/SOURCE.txt`. Keep the matching corresponding source archive with the image.
+It contains the build recipe and the upstream FFmpeg, x264, Opus,
+nv-codec-headers and Debian glibc sources and checksums. The FFmpeg
+executable is GPL-2.0-or-later.
 
-From the repository root, build and run the checks on the target architecture:
+## Build and check locally
+
+Run from the repository root. This example uses a local development tag.
+Use a native builder or cross-compile arm64 on amd64. With a multi-platform
+Docker image store and an amd64 builder, add
+`--platform linux/amd64,linux/arm64` to the build to load both.
 
 ```sh
 . build/ffmpeg/versions.env
-docker buildx build --load --target release \
+image="localhost/dispergo/ffmpeg:$DISPERGO_FFMPEG_RELEASE"
+docker buildx build --load --target release --provenance=false \
   --build-arg "VERSION=$DISPERGO_FFMPEG_RELEASE" \
-  --build-arg "REVISION=$(git rev-parse HEAD)" \
-  --tag dispergo-ffmpeg:verify build/ffmpeg
-scripts/verify-packaged-ffmpeg.sh dispergo-ffmpeg:verify
+  --build-arg "REVISION=$(git rev-parse HEAD)-dirty" \
+  --tag "$image" build/ffmpeg
+FFMPEG_VERIFY_PLATFORM="linux/$(docker version --format '{{.Server.Arch}}')" \
+  scripts/verify-packaged-ffmpeg.sh "$image"
 scripts/source-bundle.sh dist
 ```
 
-Set `FFMPEG_VERIFY_PLATFORM=linux/arm64` when running the verifier on Linux ARM64.
-`dist/*-source.tar.gz` can be unpacked to inspect the build recipe and upstream
-archives. In the unpacked `upstream/` directory, run `sha256sum -c SHA256SUMS`
-to verify the sources.
+The verifier runs CPU recipes without GPU access. Set `FFMPEG_VERIFY_GPU=1`
+on a native NVIDIA host with the NVIDIA Container Toolkit to also decode
+and re-encode 25 frames and check the result. To test arm64 on amd64 set
+`FFMPEG_VERIFY_PLATFORM=linux/arm64` and point `FFMPEG_VERIFY_QEMU` to the
+absolute path of a static qemu-aarch64 executable. This covers CPU execution
+only. Unpack `dist/*-source.tar.gz` and run `sha256sum -c SHA256SUMS` from
+the unpacked `upstream/` directory to verify the sources.
+
+## Use with Dispergo
+
+The optional Server wrapper copies the complete image into `/opt/ffmpeg`.
+Use the same layout for other images. When using a separate volume, supply
+the entire bundle at that path on an executable mount. The 9.1-r2 loader
+and libraries must be in `/opt/ffmpeg/lib`. Copying `/ffmpeg` alone worked
+with the static 9.1-r1 package and is insufficient for this build.
+
+```sh
+container=$(docker create "$image")
+mkdir -p bundle
+for path in ffmpeg lib licenses SOURCE.txt build-info.txt; do
+  docker cp "$container:/$path" bundle/
+done
+docker rm "$container"
+```
+
+Install the contents of `bundle/` at `/opt/ffmpeg` and set the relevant
+FFmpeg paths to `/opt/ffmpeg/ffmpeg`. The node and package architectures
+must match. For a released package use a verified
+`ghcr.io/dispergo/ffmpeg@sha256:...` reference.
 
 ## Update FFmpeg
 
@@ -45,12 +84,3 @@ to verify the sources.
    visibility. Keep immutable tags and source archives for historical builds.
 5. Use the released OCI index digest when configuring a server deployment,
    and run the Dispergo media checks with that packaged binary.
-
-## Use with Dispergo
-
-The Server image can run without FFmpeg. For FFmpeg-backed features, make the
-binary from a verified `ghcr.io/dispergo/ffmpeg@sha256:...` image available in
-the Server container. For example, on compatible Kubernetes runtimes, mount
-the FFmpeg OCI image read-only at `/opt/ffmpeg` and configure
-`transcode.ffmpegPath` as `/opt/ffmpeg/ffmpeg`. The binary architecture must
-match the node. Older runtimes can supply the binary via a shared volume.
